@@ -184,6 +184,76 @@ xiaomi_mt7981_initial_setup()
 	esac
 }
 
+keenetic_kn1012_do_upgrade() {
+	local tar_file="$1"
+	local board_dir="sysupgrade-keenetic,kn-1012"
+	local work="/tmp/kn1012-upgrade"
+	local image="$work/firmware.bin"
+	local kernel="$work/kernel"
+	local root="$work/root"
+	local kernel_length root_length pad image_length
+
+	[ -f "$tar_file" ] || {
+		echo "GRESKA: sysupgrade TAR fajl ne postoji"
+		return 1
+	}
+
+	rm -rf "$work"
+	mkdir -p "$work" || return 1
+
+	tar -xOf "$tar_file" "$board_dir/kernel" > "$kernel" || {
+		echo "GRESKA: ne mogu da izdvojim kernel iz TAR-a"
+		rm -rf "$work"
+		return 1
+	}
+	tar -xOf "$tar_file" "$board_dir/root" > "$root" || {
+		echo "GRESKA: ne mogu da izdvojim rootfs iz TAR-a"
+		rm -rf "$work"
+		return 1
+	}
+
+	[ "$(get_magic_long "$kernel")" = "d00dfeed" ] || {
+		echo "GRESKA: kernel nije FIT slika"
+		rm -rf "$work"
+		return 1
+	}
+	[ "$(get_magic_long "$root")" = "68737173" ] || {
+		echo "GRESKA: rootfs nije SquashFS"
+		rm -rf "$work"
+		return 1
+	}
+
+	kernel_length="$(wc -c < "$kernel")"
+	root_length="$(wc -c < "$root")"
+	pad=$(( (131072 - kernel_length % 131072) % 131072 ))
+	image_length=$((kernel_length + pad + root_length))
+
+	[ "$image_length" -gt 0 ] && [ "$image_length" -le 120586240 ] || {
+		echo "GRESKA: slika prelazi velicinu particije firmware"
+		rm -rf "$work"
+		return 1
+	}
+
+	cat "$kernel" > "$image" || return 1
+	if [ "$pad" -gt 0 ]; then
+		dd if=/dev/zero bs=1 count="$pad" >> "$image" 2>/dev/null || {
+			echo "GRESKA: ne mogu da dopunim poravnanje kernela"
+			rm -rf "$work"
+			return 1
+		}
+	fi
+	cat "$root" >> "$image" || return 1
+
+	[ "$(wc -c < "$image")" -eq "$image_length" ] || {
+		echo "GRESKA: pogresna velicina sastavljene slike"
+		rm -rf "$work"
+		return 1
+	}
+
+	echo "KN-1012: upisujem FIT + SquashFS sliku ($image_length bajtova) u firmware."
+	mtd -r write "$image" firmware
+}
+
 platform_do_upgrade() {
 	local board=$(board_name)
 
@@ -211,13 +281,14 @@ platform_do_upgrade() {
 	*honor,fur-602* |\
 	*konka,komi-a31* |\
 	routerich,ax3000 |\
-	keenetic,kn-1012 |\
 	*nokia,ea0326gmp* |\
 	*newland,nl-wr8103* |\
 	newland,nl-wr9103 |\
-	*snand*)
-		[ "$board" = "keenetic,kn-1012" ] && [ $(get_magic_long "$1") != "75737461" ] && CI_UBIPART="ubi" && CI_KERNPART="kernel"
-		nand_do_upgrade "$1"
+*snand*)
+	nand_do_upgrade "$1"
+		;;
+	keenetic,kn-1012)
+		keenetic_kn1012_do_upgrade "$1"
 		;;
 	cmcc,rax3000m-emmc |\
 	cmcc,xr30-emmc |\
@@ -230,7 +301,7 @@ platform_do_upgrade() {
 	xiaomi,mi-router-ax3000t-an8855-stock|\
 	xiaomi,mi-router-wr30u-stock)
 		xiaomi_mt7981_nand_upgrade_tar "$1"
-		;;	
+		;;
 	*)
 		default_do_upgrade "$1"
 		;;
@@ -244,8 +315,67 @@ platform_check_image() {
 	local magic="$(get_magic_long "$1")"
 
 	[ "$#" -gt 1 ] && return 1
-	[ "$board" = "keenetic,kn-1012" ] && [ "$magic" = "4b4e4431" ] && return 0
 
+	if [ "$board" = "keenetic,kn-1012" ]; then
+		local board_dir="sysupgrade-keenetic,kn-1012"
+		local check_kernel="/tmp/kn1012-kernel-check"
+		local check_root="/tmp/kn1012-root-check"
+		local control kernel_magic root_magic kernel_length rootfs_length padded_kernel_length total_size
+
+		magic="$(dd if="$1" bs=1 skip=257 count=5 2>/dev/null)"
+		[ "$magic" = "ustar" ] || {
+			echo "Greska: Za KN-1012 je potreban sysupgrade TAR."
+			return 1
+		}
+
+		for member in CONTROL kernel root; do
+			tar -tf "$1" 2>/dev/null | grep -Fxq "$board_dir/$member" || {
+				echo "Greska: TAR ne sadrzi $board_dir/$member."
+				return 1
+			}
+		done
+
+		control="$(tar -xOf "$1" "$board_dir/CONTROL" 2>/dev/null)"
+		[ "$control" = "BOARD=keenetic,kn-1012" ] || {
+			echo "Greska: BOARD u CONTROL-u nije keenetic,kn-1012."
+			return 1
+		}
+
+		rm -f "$check_kernel" "$check_root"
+		if ! tar -xOf "$1" "$board_dir/kernel" > "$check_kernel" 2>/dev/null ||
+		   ! tar -xOf "$1" "$board_dir/root" > "$check_root" 2>/dev/null; then
+			rm -f "$check_kernel" "$check_root"
+			echo "Greska: Ne mogu da izdvojim kernel i root iz TAR-a."
+			return 1
+		fi
+
+		kernel_magic="$(get_magic_long "$check_kernel")"
+		root_magic="$(get_magic_long "$check_root")"
+		kernel_length="$(wc -c < "$check_kernel")"
+		rootfs_length="$(wc -c < "$check_root")"
+		rm -f "$check_kernel" "$check_root"
+
+		[ "$kernel_magic" = "d00dfeed" ] || {
+			echo "Greska: Kernel unutar TAR-a nije FIT."
+			return 1
+		}
+		[ "$root_magic" = "68737173" ] || {
+			echo "Greska: Root unutar TAR-a nije SquashFS."
+			return 1
+		}
+		[ "$kernel_length" -gt 0 ] && [ "$rootfs_length" -gt 0 ] || {
+			echo "Greska: Kernel ili root imaju nultu velicinu."
+			return 1
+		}
+
+		padded_kernel_length=$(( (kernel_length + 131071) / 131072 * 131072 ))
+		total_size=$(( padded_kernel_length + rootfs_length ))
+		[ "$total_size" -le 120586240 ] || {
+			echo "Greska: Slika je veca od MTD particije firmware."
+			return 1
+		}
+		return 0
+	fi
 	case "$board" in
 	*mt3000* |\
 	glinet,x3000-emmc |\
@@ -274,7 +404,6 @@ platform_check_image() {
 	nradio,wt9103 |\
 	*snand* |\
 	*emmc* |\
-	keenetic,kn-1012 |\
 	routerich,ax3000)
 		# tar magic `ustar`
 		magic="$(dd if="$1" bs=1 skip=257 count=5 2>/dev/null)"
@@ -300,11 +429,14 @@ platform_check_image() {
 
 platform_pre_upgrade() {
 	local board=$(board_name)
+	local mtdnum
 
 	case "$board" in
 	keenetic,kn-1012)
-		nand_remove_ubiblock
-		;;
+	        # Pripremu particije obavlja nand.sh.
+	        ;;
+
+
 	xiaomi,mi-router-ax3000t-stock|\
 	xiaomi,mi-router-ax3000t-an8855-stock|\
 	xiaomi,mi-router-wr30u-stock)

@@ -137,38 +137,33 @@
 
             partition@500000 {
                 label = "firmware";
-                reg = <0x500000 0x2300000>;
+                reg = <0x500000 0x7300000>;
             };
 
-            partition@2800000 {
-                label = "ubi";
-                reg = <0x2800000 0x4800000>;
-            };
-
-            partition@7000000 {
+            partition@7800000 {
                 label = "ustate";
-                reg = <0x7000000 0x80000>;
+                reg = <0x7800000 0x80000>;
             };
 
-            partition@7080000 {
+            partition@7880000 {
                 label = "reserved";
-                reg = <0x7080000 0x200000>;
+                reg = <0x7880000 0x200000>;
             };
 
-            partition@7280000 {
+            partition@7a80000 {
                 label = "u-boot-env-1";
-                reg = <0x7280000 0x80000>;
+                reg = <0x7a80000 0x80000>;
             };
 
-            partition@7300000 {
+            partition@7b00000 {
                 label = "factory-1";
-                reg = <0x7300000 0x200000>;
+                reg = <0x7b00000 0x200000>;
                 read-only;
             };
 
-            partition@7500000 {
+            partition@7d00000 {
                 label = "firmware-1";
-                reg = <0x7500000 0x7b00000>;
+                reg = <0x7d00000 0x7300000>;
             };
         };
     };
@@ -227,11 +222,9 @@
         compatible = "mediatek,mt753x-port";
         reg = <5>;
         phy-mode = "sgmii";
+        sfp = <&sfp1>;
+        managed = "in-band-status";
 
-        fixed-link {
-            speed = <2500>;
-            full-duplex;
-        };
     };
 
     port@6 {
@@ -304,4 +297,25 @@
     vbus-supply = <&reg_5v>;
     mediatek,u3p-dis-msk = <0x0>;
     status = "okay";
+};
+&{/} {
+    sfp1: sfp1 {
+        compatible = "sff,sfp";
+        i2c-bus = <&i2c0>;
+        mod-def0-gpios = <&pio 23 GPIO_ACTIVE_LOW>;
+        los-gpios = <&pio 1 GPIO_ACTIVE_HIGH>;
+        tx-fault-gpios = <&pio 10 GPIO_ACTIVE_HIGH>;
+        tx-disable-gpios = <&pio 2 GPIO_ACTIVE_HIGH>;
+        maximum-power-milliwatt = <3000>;
+    };
+
+    sfplmux: sfplmux {
+        compatible = "gpio-export";
+        output = <0>;
+    };
+
+    sfplled: sfplled {
+        compatible = "gpio-export";
+        output = <0>;
+    };
 };
